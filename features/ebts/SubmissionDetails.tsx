@@ -7,14 +7,16 @@ import {
   ActivityIndicator,
   Image,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   View,
 } from "react-native";
 import { EbtsFields, readSubmissionFields } from "./readEbts";
-import { deliveryOf } from "./sendSubmission";
-import { DodSubmission } from "./vault";
+import { ParsedResponse, parseResponse } from "./responses";
+import { deliveryOf, RESULTS, Tone } from "./sendSubmission";
+import { DodSubmission, readResponses } from "./vault";
 
 /** A form label without its required mark. */
 const label = (key: Parameters<typeof tHelper>[0]) =>
@@ -117,7 +119,38 @@ export function SubmissionDetails({
     };
   }, [tcn]);
 
+  // What the ABIS answered, read from the stored (encrypted) responses; read
+  // again when another one has been fetched while this is open.
+  const responseCount = submission?.bioCore?.responseCount ?? 0;
+  const [answers, setAnswers] = useState<
+    { key: string; received: string; parsed: ParsedResponse }[]
+  >([]);
+  useEffect(() => {
+    setAnswers([]);
+    if (!tcn || !responseCount) return;
+    let live = true;
+    readResponses(tcn)
+      .then((kept) => {
+        if (!live) return;
+        setAnswers(
+          kept.flatMap((stored) =>
+            parseResponse(stored).map((parsed, index) => ({
+              key: `${stored.id}.${index}`,
+              received: stored.receivedAt ? formatDate(stored.receivedAt) : "",
+              parsed,
+            })),
+          ),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [tcn, responseCount]);
+
   if (!submission) return null;
+  const toneColor = (tone: Tone) =>
+    ({ bad: danger, pending: muted, good: success })[tone];
   const delivery = deliveryOf(submission);
   const failed = delivery?.tone === "bad";
   const canResubmit = !delivery?.delivered;
@@ -156,11 +189,10 @@ export function SubmissionDetails({
               style={[
                 styles.status,
                 {
-                  color: failed
-                    ? danger
-                    : !delivery || delivery.tone === "pending"
-                      ? muted
-                      : success,
+                  color: delivery
+                    ? (("color" in delivery && delivery.color) ||
+                      toneColor(delivery.tone))
+                    : muted,
                 },
               ]}
             >
@@ -177,6 +209,71 @@ export function SubmissionDetails({
                 </Text>
               </View>
             )}
+
+            {answers.map(({ key, received, parsed }) => {
+              const verdict = RESULTS[parsed.result];
+              const color = verdict.color ?? toneColor(verdict.tone);
+              return (
+                <View
+                  key={key}
+                  style={[styles.answer, { borderColor: color }]}
+                >
+                  <Text style={[styles.answerTitle, { color }]}>
+                    {tHelper("abisResponse")}: {tHelper(verdict.label)}
+                  </Text>
+                  {!!received && (
+                    <Text style={[styles.rowLabel, { color: muted }]}>
+                      {received}
+                    </Text>
+                  )}
+                  {!!parsed.remark && (
+                    <View style={styles.answerPart}>
+                      <Text style={[styles.rowLabel, { color: muted }]}>
+                        {tHelper("abisRemarks")}
+                      </Text>
+                      <Text
+                        selectable
+                        style={[styles.errorText, { color: strong }]}
+                      >
+                        {parsed.remark}
+                      </Text>
+                    </View>
+                  )}
+                  {parsed.rows.map(([name, value], index) => (
+                    <View key={`${index}.${name}`} style={styles.answerPart}>
+                      <Text style={[styles.rowLabel, { color: muted }]}>
+                        {name}
+                      </Text>
+                      <Text
+                        selectable
+                        style={[styles.rowValue, { color: strong }]}
+                      >
+                        {value}
+                      </Text>
+                    </View>
+                  ))}
+                  {!!(parsed.rapSheet || parsed.raw) && (
+                    <View style={styles.answerPart}>
+                      {!!parsed.rapSheet && (
+                        <Text style={[styles.rowLabel, { color: muted }]}>
+                          {tHelper("abisRapSheet")}
+                        </Text>
+                      )}
+                      {/* As it came: its own line breaks and spacing. */}
+                      <Text
+                        selectable
+                        style={[
+                          styles.fixed,
+                          { color: strong, backgroundColor: surfaceAlt },
+                        ]}
+                      >
+                        {parsed.rapSheet || parsed.raw}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              );
+            })}
 
             {rowsFor(submission, fields).map(([name, value]) => (
               <View
@@ -247,6 +344,15 @@ const styles = StyleSheet.create({
   errorBox: { gap: 4, padding: 10, borderWidth: 1, borderRadius: 10 },
   errorTitle: { fontSize: 14, fontWeight: "700" },
   errorText: { fontSize: 15 },
+  answer: { gap: 8, padding: 10, borderWidth: 1.5, borderRadius: 10 },
+  answerTitle: { fontSize: 16, fontWeight: "700" },
+  answerPart: { gap: 2 },
+  fixed: {
+    fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
+    fontSize: 12,
+    padding: 8,
+    borderRadius: 6,
+  },
   row: { gap: 2, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth },
   rowLabel: { fontSize: 13 },
   rowValue: { fontSize: 16, fontWeight: "600" },

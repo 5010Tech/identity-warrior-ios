@@ -2,10 +2,20 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { sha256 } from "@noble/hashes/sha2";
 import * as SecureStore from "expo-secure-store";
 import { logEvent, tcnTail } from "@/util/fieldLog";
-import { DOD_DEFAULTS } from "@/constants/dodDefaults";
 import IwNetwork from "@/modules/iw-network";
 import { tHelper } from "@/translations/translationHelper";
-import { toBase64 } from "./nist";
+import { fromBase64, toBase64 } from "./nist";
+import { utf8ToText } from "./readEbts";
+import {
+  AbisResult,
+  describeResponse,
+  effectiveType,
+  looksLikeText,
+  responseText,
+  resultOfType,
+  StoredResponse,
+  worseType,
+} from "./responses";
 
 /**
  * BioCore submission, following the Android app's BioCoreManager:
@@ -39,6 +49,20 @@ export interface BioCoreState {
   submissionId?: string;
   encounterId?: string;
   error?: string;
+  /** What the ABIS answered, or where the transaction stands without one. */
+  result?: AbisResult;
+  /** The most serious BioCore responseType received so far. */
+  worstType?: number;
+  /** The last response fetched: the next check asks for those after it. */
+  cursor?: number;
+  /** How many responses are kept with the transaction. */
+  responseCount?: number;
+  /** ISO date-time the first response was fetched. */
+  responseAt?: string;
+  /** A response has arrived that has not been opened yet: the card blinks. */
+  unread?: boolean;
+  /** A response is waiting that this build of the app cannot download. */
+  needsBuild?: boolean;
 }
 
 interface Config {
@@ -52,6 +76,8 @@ interface Reply {
   status: number;
   ok: boolean;
   text: string;
+  /** The reply as bytes, when they were asked for and could be had. */
+  bytes?: Uint8Array;
 }
 
 /** Tells a certificate refusal from a server that could not be reached. */
@@ -79,10 +105,11 @@ const send = async (
   headers: Record<string, string>,
   json?: string,
   raw?: Uint8Array,
+  binary = false,
 ): Promise<Reply> => {
   try {
     if (config.allowSelfSigned && IwNetwork) {
-      const { status, body } = await IwNetwork.request({
+      const { status, body, bodyBase64 } = await IwNetwork.request({
         url,
         method,
         headers,
@@ -90,8 +117,15 @@ const send = async (
         bodyBase64: raw ? toBase64(raw) : undefined,
         allowSelfSigned: true,
         timeoutSeconds: 120,
+        responseBase64: binary || undefined,
       });
-      return { status, ok: status >= 200 && status < 300, text: body };
+      return {
+        status,
+        ok: status >= 200 && status < 300,
+        text: body,
+        // Absent on a build from before response files were fetched.
+        bytes: binary && bodyBase64 ? fromBase64(bodyBase64) : undefined,
+      };
     }
     const response = await fetch(url, {
       method,
@@ -99,6 +133,15 @@ const send = async (
       // A copy with its own buffer: exactly these bytes and nothing around them.
       body: raw ? (raw.slice().buffer as ArrayBuffer) : json,
     });
+    if (binary) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return {
+        status: response.status,
+        ok: response.ok,
+        text: response.ok ? "" : utf8ToText(bytes),
+        bytes,
+      };
+    }
     return {
       status: response.status,
       ok: response.ok,
@@ -128,18 +171,17 @@ export const getBioCoreConfig = async (): Promise<Config | null> => {
   const raw = await AsyncStorage.getItem("autofill");
   const abis = raw ? JSON.parse(raw)?.abisSettings : undefined;
   if (abis?.system !== "BIOCORE") return null;
-  // Anything left blank falls back to the built-in defaults.
-  const host = cleanHost(
-    String(abis.bioCoreHost || DOD_DEFAULTS.bioCoreHost),
-  );
+  // The build carries no server or credential of its own: both come from
+  // the license file (which fills in ABIS settings) or are entered there.
+  const host = cleanHost(String(abis.bioCoreHost ?? ""));
   const credential = (
-    (await SecureStore.getItemAsync(CREDENTIAL_KEY)) ||
-    DOD_DEFAULTS.bioCoreCredential
+    (await SecureStore.getItemAsync(CREDENTIAL_KEY)) ?? ""
   ).trim();
   if (!host || !credential) {
-    throw new BioCoreError("BioCore is not set up: enter the host and device credential in ABIS settings.");
+    throw new BioCoreError(tHelper("bioCoreNotSetUp"));
   }
-  const port = Number(abis.bioCorePort || DOD_DEFAULTS.bioCorePort);
+  // 443 is only the standard HTTPS port, for a port left blank.
+  const port = Number(abis.bioCorePort || 443);
   const base =
     !port || port === 443 ? `https://${host}` : `https://${host}:${port}`;
   return { base, credential, allowSelfSigned: !!abis.bioCoreAllowSelfSigned };
@@ -158,8 +200,8 @@ const describe = (code: number, text: string) => {
   } catch {
     // not JSON
   }
-  if (code === 404) return "BioCore 404 - the submission API is not available on this server";
-  if (code === 403) return "BioCore 403 - this device credential is not allowed to submit";
+  if (code === 404) return tHelper("bioCore404");
+  if (code === 403) return tHelper("bioCore403");
   return `BioCore ${code}${detail ? ` - ${detail}` : ""}`;
 };
 
@@ -193,13 +235,14 @@ const openSession = async (config: Config, forceNew: boolean) => {
 };
 
 /** One API call, with the bearer token; a 401 gets one retry on a new session. */
-const call = async (
+const authorized = async (
   config: Config,
   method: string,
   path: string,
   json?: object,
   raw?: Uint8Array,
-): Promise<Record<string, any>> => {
+  binary = false,
+): Promise<Reply> => {
   for (let attempt = 0; ; attempt += 1) {
     const bearer = await openSession(config, attempt > 0);
     const headers: Record<string, string> = { Authorization: `Bearer ${bearer}` };
@@ -217,12 +260,29 @@ const call = async (
       headers,
       body,
       raw,
+      binary,
     );
-    const { text } = response;
     if (response.status === 401 && attempt === 0) continue;
-    if (!response.ok) throw new BioCoreError(describe(response.status, text), response.status);
-    return text.trim() ? JSON.parse(text) : {};
+    if (!response.ok) {
+      throw new BioCoreError(
+        describe(response.status, response.text),
+        response.status,
+      );
+    }
+    return response;
   }
+};
+
+/** An API call whose reply is JSON. */
+const call = async (
+  config: Config,
+  method: string,
+  path: string,
+  json?: object,
+  raw?: Uint8Array,
+): Promise<Record<string, any>> => {
+  const { text } = await authorized(config, method, path, json, raw);
+  return text.trim() ? JSON.parse(text) : {};
 };
 
 const isSent = (status?: string) =>
@@ -231,7 +291,7 @@ const isSent = (status?: string) =>
 const failureText = (s: Record<string, any>) => {
   const code = s.lastErrorCode ?? "";
   const message = s.lastError ?? "";
-  if (!code && !message) return "BioCore: failed";
+  if (!code && !message) return tHelper("bioCoreFailed");
   return code && message ? `${code}: ${message}` : code || message;
 };
 
@@ -280,7 +340,7 @@ export const submitToBioCore = async (
         eft,
       );
       if (String(uploaded.sha256 ?? "").toLowerCase() !== hex(sha256(eft))) {
-        throw new BioCoreError("The uploaded file did not match what was sent.");
+        throw new BioCoreError(tHelper("bioCoreUploadMismatch"));
       }
     } catch (error) {
       // 409: the content was already finalized by an earlier attempt.
@@ -304,20 +364,146 @@ export const submitToBioCore = async (
   return { status: "sent", submissionId, encounterId };
 };
 
-/** BioCore's current word on a submission that was sent. */
-export const checkBioCoreStatus = async (
+const PAGE = 100;
+
+/**
+ * Fetches what the ABIS has answered since the last check, following the
+ * Android app (BioCoreManager.pollResponses): each response file is
+ * downloaded and handed back to be kept with the transaction, and the
+ * transaction takes the most serious verdict among them. With no response
+ * yet, BioCore's status says whether it failed, finished without a search,
+ * or is still waiting on the ABIS.
+ */
+export const fetchBioCoreResponses = async (
   config: Config,
+  tcn: string,
   state: BioCoreState,
-): Promise<BioCoreState> => {
-  if (!state.submissionId) return state;
-  const status = await call(
-    config,
-    "GET",
-    `/submissions/${state.submissionId}/status`,
-  );
-  if (status.status === "completed") return { ...state, status: "completed" };
-  if (status.status === "failed") {
-    return { ...state, status: "failed", error: failureText(status) };
+): Promise<{ state: BioCoreState; added: StoredResponse[] }> => {
+  if (!state.submissionId) return { state, added: [] };
+  const path = `/submissions/${state.submissionId}`;
+  const added: StoredResponse[] = [];
+  let cursor = state.cursor ?? 0;
+  let worst = state.worstType ?? 0;
+  let needsBuild = false;
+
+  for (let more = true; more; ) {
+    const page = await call(
+      config,
+      "GET",
+      `${path}/responses?afterResponseId=${cursor}&limit=${PAGE}`,
+    );
+    const items: Record<string, any>[] = Array.isArray(page)
+      ? page
+      : (page.items ?? page.responses ?? []);
+    more = items.length >= PAGE;
+    for (const item of items) {
+      const id = Number(item.responseId);
+      if (!Number.isFinite(id)) {
+        logEvent("biocore", `${tcnTail(tcn)}: a response without a usable id`);
+        more = false;
+        break;
+      }
+      const mediaType = String(item.mediaType ?? "");
+      const fileName = String(item.fileName ?? "");
+      const reply = await authorized(
+        config,
+        "GET",
+        `${path}/responses/${id}/content`,
+        undefined,
+        undefined,
+        true,
+      );
+      const stored: StoredResponse = {
+        id,
+        fileName,
+        mediaType,
+        type: Number(item.responseType) || 0,
+        receivedAt: item.receivedAtUtc ? String(item.receivedAtUtc) : undefined,
+      };
+      if (reply.bytes?.length) {
+        if (looksLikeText(mediaType, reply.bytes.subarray(0, 64))) {
+          stored.text = responseText(reply.bytes);
+        } else {
+          stored.ebts = toBase64(reply.bytes);
+        }
+      } else if (reply.text.trim()) {
+        // An older build hands back text only, which an XML response is.
+        stored.text = reply.text;
+      } else {
+        // A file that is not text, on a build that cannot hand back bytes.
+        // Left on the server: the next check, on a newer build, fetches it.
+        logEvent(
+          "biocore",
+          `${tcnTail(tcn)}: response ${id} (${mediaType || "no type"}, ` +
+            `${item.sizeBytes ?? "?"} bytes) needs the updated build`,
+        );
+        needsBuild = true;
+        more = false;
+        break;
+      }
+      added.push(stored);
+      cursor = id;
+      // Stored as what it counts as, so the details agree with the card.
+      stored.type = effectiveType(stored);
+      worst = worseType(worst, stored.type);
+      // The shape of the response only, never what it says.
+      const extension = /\.([A-Za-z0-9]{1,5})$/.exec(fileName)?.[1] ?? "none";
+      logEvent(
+        "biocore",
+        `${tcnTail(tcn)}: response ${id}, type ${stored.type}, ` +
+          `${mediaType || "no media type"}, ${item.sizeBytes ?? "?"} bytes, ` +
+          `.${extension}: ${describeResponse(stored)}`,
+      );
+    }
   }
-  return state;
+
+  if (worst) {
+    // Answered before, and nothing new since.
+    if (!added.length && !!state.needsBuild === needsBuild) {
+      return { state, added };
+    }
+    return {
+      added,
+      state: {
+        ...state,
+        status: "completed",
+        error: undefined,
+        result: resultOfType(worst),
+        worstType: worst,
+        cursor,
+        responseCount: (state.responseCount ?? 0) + added.length,
+        responseAt: state.responseAt ?? new Date().toISOString(),
+        unread: added.length ? true : state.unread,
+        needsBuild: needsBuild || undefined,
+      },
+    };
+  }
+
+  // Nothing back yet: what does BioCore say about the submission itself?
+  const status = await call(config, "GET", `${path}/status`);
+  let next: BioCoreState = { ...state, needsBuild: needsBuild || undefined };
+  if (status.status === "failed") {
+    next = { ...next, status: "failed", error: failureText(status) };
+  } else if (status.status === "completed") {
+    const dispatched = Array.isArray(status.dispatches) && status.dispatches.length > 0;
+    const searched = status.localProcessing?.search?.status !== "not-selected";
+    next = {
+      ...next,
+      status: "completed",
+      result: !dispatched && !searched ? "notSearched" : "awaiting",
+    };
+  }
+  const same =
+    next.status === state.status &&
+    next.result === state.result &&
+    next.error === state.error &&
+    !!next.needsBuild === !!state.needsBuild;
+  if (!same) {
+    logEvent(
+      "biocore",
+      `${tcnTail(tcn)}: no response yet, BioCore says ${String(status.status)}` +
+        (next.result ? ` (${next.result})` : ""),
+    );
+  }
+  return { state: same ? state : next, added };
 };

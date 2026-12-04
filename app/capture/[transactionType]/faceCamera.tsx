@@ -230,6 +230,7 @@ function FaceCamera({ vc }: { vc: VisionCamera }) {
           // (not every time) so a persistent failure shows up in Metro.
           if (failures++ % 10 === 0) {
             console.warn("Face preview check failed", e);
+            logEvent("face", `preview check failed (${failures})`, e);
           }
           await pause(300);
         }
@@ -311,6 +312,21 @@ function FaceCamera({ vc }: { vc: VisionCamera }) {
           format={format}
           photoQualityBalance="quality"
           isActive={focused && !processing}
+          // What the camera itself reports, for the log: a preview that
+          // stays black says nothing on screen about why.
+          onInitialized={() =>
+            logEvent(
+              "face",
+              `camera ready (${facing}, ${device.name}, ` +
+                `video ${format?.videoWidth}x${format?.videoHeight}, ` +
+                `photo ${format?.photoWidth}x${format?.photoHeight})`,
+            )
+          }
+          onStarted={() => logEvent("face", "camera started")}
+          onStopped={() => logEvent("face", "camera stopped")}
+          onError={(error) =>
+            logEvent("face", `camera error ${error.code}: ${error.message}`, error)
+          }
           photo
           // The preview pictures come from the video stream.
           video

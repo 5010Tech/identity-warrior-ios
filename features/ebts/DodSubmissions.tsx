@@ -16,6 +16,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  useColorScheme,
   View,
 } from "react-native";
 import {
@@ -28,14 +29,18 @@ import {
 } from "./vault";
 import {
   deliveryOf,
-  refreshSubmission,
+  markRead,
+  refreshSubmissions,
   sendSubmission,
+  Tone,
   watchSubmissions,
 } from "./sendSubmission";
 import { SubmissionDetails } from "./SubmissionDetails";
 import { useAutofillSelector } from "@/components/autofill/context/useAutofillSelector";
 
 const DRAWER_WIDTH = 290;
+/** How often the open list asks BioCore for ABIS responses. */
+const RESPONSE_CHECK_MS = 20_000;
 
 /** The slide-out menu, sliding in from the left like Android's drawer. */
 const SideMenu = ({
@@ -73,6 +78,39 @@ const SideMenu = ({
         />
       </View>
     </Modal>
+  );
+};
+
+/**
+ * The pulse of a card whose response has not been read: a tint of the
+ * result colour over the card, in and out, a second each way, as the
+ * Android app's cards do.
+ */
+const Blink = ({ color, strength }: { color: string; strength: number }) => {
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: strength,
+          duration: 1000,
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulse, {
+          toValue: 0,
+          duration: 1000,
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse, strength]);
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[StyleSheet.absoluteFill, { backgroundColor: color, opacity: pulse }]}
+    />
   );
 };
 
@@ -121,17 +159,21 @@ export function DodSubmissions() {
       });
   }, [submissionDays, exportDays]);
   useFocusEffect(load);
-  // Reload when a background send finishes, and ask BioCore about anything
-  // sent but not yet finished each time the list is shown.
+  // Reload when a background send finishes. While the list is shown, ask
+  // BioCore now and then about anything the ABIS has not answered yet.
   useEffect(() => watchSubmissions(load), [load]);
   useFocusEffect(
     useCallback(() => {
-      listSubmissions()
-        .then((items) => Promise.all(items.map(refreshSubmission)))
-        .then(load)
-        .catch(() => undefined);
+      const check = () =>
+        void refreshSubmissions().then((any) => any && load());
+      check();
+      const timer = setInterval(check, RESPONSE_CHECK_MS);
+      return () => clearInterval(timer);
     }, [load]),
   );
+  const toneColor = (tone: Tone) =>
+    ({ bad: danger, pending: muted, good: success })[tone];
+  const dark = useColorScheme() === "dark";
 
   const stopSelecting = () => {
     setSelecting(false);
@@ -209,22 +251,52 @@ export function DodSubmissions() {
           {all.map((submission) => {
             const isSelected = selected.includes(submission.tcn);
             const delivery = deliveryOf(submission);
+            const statusColor = delivery
+              ? (("color" in delivery && delivery.color) ||
+                toneColor(delivery.tone))
+              : muted;
+            // A result or a failure colours the card's border and left
+            // stripe; anything else keeps the thin outline.
+            const marked =
+              !!delivery &&
+              (delivery.tone === "bad" ||
+                ("color" in delivery && !!delivery.color));
+            const unread =
+              !!delivery && "unread" in delivery && !!delivery.unread;
+            const borderWidth = isSelected || marked ? 3 : 1;
             return (
               <Pressable
                 key={submission.tcn}
-                onPress={() =>
-                  selecting
-                    ? toggle(submission.tcn)
-                    : setOpenTcn(submission.tcn)
-                }
+                onPress={() => {
+                  if (selecting) return toggle(submission.tcn);
+                  // Opening the card is reading its responses.
+                  void markRead(submission);
+                  setOpenTcn(submission.tcn);
+                }}
                 style={[
                   styles.card,
                   {
                     backgroundColor: surface,
-                    borderColor: isSelected ? accent : stroke,
+                    borderWidth,
+                    // The same space inside, whatever the border.
+                    padding: 15 - borderWidth,
+                    borderColor: isSelected
+                      ? accent
+                      : marked
+                        ? statusColor
+                        : stroke,
                   },
                 ]}
               >
+                {unread && !selecting && (
+                  <Blink color={statusColor} strength={dark ? 0.6 : 0.35} />
+                )}
+                {marked && !isSelected && (
+                  <View
+                    pointerEvents="none"
+                    style={[styles.stripe, { backgroundColor: statusColor }]}
+                  />
+                )}
                 <View style={styles.cardRow}>
                 <View style={[styles.photo, { backgroundColor: surfaceAlt }]}>
                   {submission.thumbnail ? (
@@ -260,14 +332,7 @@ export function DodSubmissions() {
                       numberOfLines={2}
                       style={[
                         styles.status,
-                        {
-                          color:
-                            delivery.tone === "bad"
-                              ? danger
-                              : delivery.tone === "pending"
-                                ? muted
-                                : success,
-                        },
+                        { color: statusColor },
                       ]}
                     >
                       {tHelper(delivery.label)}
@@ -406,10 +471,10 @@ const styles = StyleSheet.create({
   list: { gap: 10, padding: 12 },
   card: {
     gap: 10,
-    padding: 14,
-    borderWidth: 1.5,
-    borderRadius: 14,
+    borderRadius: 16,
+    overflow: "hidden",
   },
+  stripe: { position: "absolute", left: 0, top: 0, bottom: 0, width: 6 },
   cardRow: { flexDirection: "row", alignItems: "center", gap: 14 },
   tcn: {
     fontSize: 14,

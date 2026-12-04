@@ -444,7 +444,23 @@ export default function FingerprintCaptureScreen() {
       const print = result?.fingers.find(
         (finger) => Number(finger.fingerPosition) === fgp,
       );
-      if (!result || !print?.image) return false;
+      if (!result || !print) return false;
+      if (print.missingFingerprints?.length) {
+        // Omitted on the scanner screen: this finger goes without a rolled
+        // print (its flat print is kept). Kept with the rolled prints as
+        // omitted, so it is not asked for again and nothing is sent for it.
+        const next = [
+          ...currentRolled().filter(
+            (finger) => Number(finger.fingerPosition) !== fgp,
+          ),
+          print,
+        ];
+        savedRolled.current = next;
+        setValue("rolledFingers", next);
+        logEvent("fingers", `rolled print omitted: finger ${fgp}`);
+        return true;
+      }
+      if (!print.image) return false;
       // Let the scanner screen finish sliding away before the review.
       await new Promise((resolve) => setTimeout(resolve, 450));
       const keep = await new Promise<boolean>((answered) =>

@@ -1,6 +1,5 @@
 import { Spinner } from "@/components/Spinner";
 import { useAutofill } from "@/components/autofill/context/AutofillContext";
-import { Button } from "@/components/Button";
 import { FormButtons } from "@/components/form";
 import { H2, SafeAreaView, Text, useThemeColor } from "@/components/themed";
 import { OmitFingerDialog } from "@/features/capture/OmitFingerDialog";
@@ -39,7 +38,7 @@ import {
 import { mapToFingerType } from "@/types/util";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Image, StyleSheet, View } from "react-native";
+import { Alert, Image, StyleSheet } from "react-native";
 
 /**
  * What to capture after some fingers of a capture have been omitted: the
@@ -214,7 +213,7 @@ export default function DeviceCaptureScreen() {
     captureInFlight.current = true;
     const getOmitted = (fgp: CaptureSequence) =>
       omitted.current.find(({ fingerPosition }) => fingerPosition === fgp);
-    setSpinnerMessage("Preparing for capture...");
+    setSpinnerMessage(tHelper("scannerPreparing"));
     try {
       const startedAt = Date.now();
       keepConnection.current = isDeviceCaptureAwaited();
@@ -223,9 +222,27 @@ export default function DeviceCaptureScreen() {
       // Normally connected already; this covers a retry after a failure.
       if (!ExpoIdentifiModule.isConnected()) await ExpoIdentifiModule.connect();
       logEvent("scanner", `capture screen: ${fgp ? `finger ${fgp}` : stepsKey ? `steps ${stepsKey}` : "full sequence"}`);
-      await ExpoIdentifiModule.clearMemoryBuffer().catch(() =>
-        logEvent("scanner", "clearing saved images did not answer"),
-      );
+      const answered = await ExpoIdentifiModule.clearMemoryBuffer()
+        .then(() => true)
+        .catch(() => false);
+      if (!answered) {
+        // A scanner that does not answer this is a link that has gone
+        // without saying so (it drops an idle connection). A capture sent
+        // down it shows the capture screen and then nothing, so connect
+        // afresh first.
+        logEvent(
+          "scanner",
+          "clearing saved images did not answer: connecting afresh",
+        );
+        setSpinnerMessage(tHelper("connectingToDevice"));
+        await ExpoIdentifiModule.disconnect();
+        await ExpoIdentifiModule.connect();
+        if (cancelled.current) return;
+        setSpinnerMessage(tHelper("scannerPreparing"));
+        await ExpoIdentifiModule.clearMemoryBuffer().catch(() =>
+          logEvent("scanner", "clearing saved images did not answer"),
+        );
+      }
       // DoD, as on Android: no minimum quality on the scanner. A print below
       // the minimum makes the scanner hold out for a better one, which looks
       // like a hang; the operator judges quality at the review instead.
@@ -331,7 +348,7 @@ export default function DeviceCaptureScreen() {
         if ((steps.length || isDeviceCaptureAwaited()) && !getOmitted(currentFGP)) {
           // As on Android, before every capture: make sure the fingerprint
           // sensor is powered and clear the scanner's saved images.
-          setSpinnerMessage("Preparing for capture...");
+          setSpinnerMessage(tHelper("scannerPreparing"));
           const power = await ExpoIdentifiModule.ensureFpPowerOn();
           if (i > 0) {
             await ExpoIdentifiModule.clearMemoryBuffer().catch(() =>
@@ -802,24 +819,14 @@ export default function DeviceCaptureScreen() {
       <ExpoIdentifiView
         style={[styles.view, !isDod && styles.viewLight]}
       />
-      {rolled ? (
-        // A finger that cannot be printed is omitted at its flat capture,
-        // and then is not asked for rolled at all: only Cancel here.
-        <View style={styles.rolledButtons}>
-          <Button
-            variant="secondary"
-            text={tHelper("cancelCapture")}
-            onPress={handleCancel}
-          />
-        </View>
-      ) : (
-        <FormButtons
-          onCancel={handleCancel}
-          cancelText={tHelper("cancelCapture")}
-          onSubmit={handleOmit}
-          submitText={`${tHelper("omit")} ${capturingAt > 12 ? tHelper("finger") : tHelper(`${capturingAt}`)}`}
-        />
-      )}
+      {/* The same two buttons for a flat print and a roll. Omitting a roll
+          leaves out that finger's rolled print only: its flat print stays. */}
+      <FormButtons
+        onCancel={handleCancel}
+        cancelText={tHelper("cancelCapture")}
+        onSubmit={handleOmit}
+        submitText={`${tHelper("omit")} ${capturingAt > 12 ? tHelper("finger") : tHelper(`${capturingAt}`)}`}
+      />
       <OmitFingerPicker
         fingers={picker?.fingers ?? null}
         onDone={(omittedNow) => picker?.done(omittedNow)}
@@ -842,7 +849,6 @@ const styles = StyleSheet.create({
   },
   // DHS mode keeps the light surround it has always had.
   viewLight: { backgroundColor: "#F8F8F8" },
-  rolledButtons: { padding: 10 },
   guide: { width: 160, height: 160, alignSelf: "center", marginTop: 12 },
   lowQuality: {
     fontSize: 16,

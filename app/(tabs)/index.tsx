@@ -186,6 +186,10 @@ export default function HomeScreen() {
         </Link>
 
         <View style={styles.grid}>
+          {/* Contactless shows only a couple of tiles: they sit above the
+              middle of the free space (a third of it over them, two thirds
+              under) instead of dead centre. */}
+          {!activeDevice && <RNView style={styles.spaceAbove} />}
           {actions
             // Latent capture only where the license allows it.
             .filter(
@@ -204,6 +208,7 @@ export default function HomeScreen() {
               </Link>
             </RNView>
           ))}
+          {!activeDevice && <RNView style={styles.spaceBelow} />}
         </View>
       </ScrollView>
     </View>
@@ -234,10 +239,13 @@ const styles = StyleSheet.create({
     backgroundColor: "transparent",
   },
   // Tiles share the free height, within limits, so they are all the same size.
+  // (Grow 12: the tiles reach full height before the spacers take a share.)
   row: {
-    flex: 1,
+    flex: 12,
     flexDirection: "row",
     minHeight: 84,
     maxHeight: 108,
   },
+  spaceAbove: { flex: 1 },
+  spaceBelow: { flex: 2 },
 });

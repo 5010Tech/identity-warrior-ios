@@ -134,6 +134,16 @@ public class IwNetworkModule: Module {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        // The bytes as they came too, when asked for: a response file from
+        // the ABIS may be an EBTS file, which is not text.
+        if (options["responseBase64"] as? Bool) ?? false {
+          promise.resolve([
+            "status": status,
+            "body": body,
+            "bodyBase64": data?.base64EncodedString() ?? "",
+          ])
+          return
+        }
         promise.resolve(["status": status, "body": body])
       }.resume()
     }

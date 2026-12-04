@@ -53,7 +53,18 @@ try {
     ({ message }: { message: string }) => {
       logEvent("sdk", message);
       if (message.startsWith("iris (")) irisFrames.at = Date.now();
-      if (message === "got onDisconnection") {
+      // The link has gone: said outright, or as an error or time-out that
+      // arrives while no connection is being made (the scanner or the
+      // network dropped a connection that was up).
+      if (
+        message === "got onDisconnection" ||
+        (!connectInFlight &&
+          (message === "got onConnectionError" ||
+            message === "got onConnectionTimeOut"))
+      ) {
+        if (connected && message !== "got onDisconnection") {
+          logEvent("scanner", "the link to the scanner was lost");
+        }
         connected = false;
         minimumNfiqSet = null;
       }
@@ -508,6 +519,9 @@ const endSession = async () => {
       () => undefined,
     );
   }
+  // Those waits can run to seconds on a scanner that is not answering: a
+  // collection started meanwhile keeps the connection.
+  if (sessions !== mine) return;
   await disconnect();
   logEvent("scanner", "collection over: scanner released");
 };

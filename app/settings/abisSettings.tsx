@@ -1,4 +1,3 @@
-import { DOD_DEFAULTS } from "@/constants/dodDefaults";
 import { useAutofill } from "@/components/autofill/context/AutofillContext";
 import { Button } from "@/components/Button";
 import { FormButtons } from "@/components/form";
@@ -70,9 +69,10 @@ const emptyForm: AbisForm = {
   sftpPort: "",
   sftpAccount: "",
   sftpPassword: "",
-  bioCoreHost: DOD_DEFAULTS.bioCoreHost,
-  bioCorePort: DOD_DEFAULTS.bioCorePort,
-  bioCoreCredential: DOD_DEFAULTS.bioCoreCredential,
+  // Blank until a license (or the operator) fills them in.
+  bioCoreHost: "",
+  bioCorePort: "",
+  bioCoreCredential: "",
   bioCoreAllowSelfSigned: false,
 };
 

@@ -18,15 +18,8 @@ export const DOD_DEFAULTS = {
   ebtsVersion: "4.1" as const,
   /** retention.code (Type-2 field 2.005) */
   retention: false,
-  /** BioCore server, used until ABIS settings say otherwise. */
-  bioCoreHost: "192.168.1.172",
-  bioCorePort: "443",
-  /**
-   * BioCore device credential for development builds. It is a secret, so it
-   * is not written here: it comes from EXPO_PUBLIC_BIOCORE_CREDENTIAL in
-   * .env.local, which git ignores. Empty on a build without that file.
-   */
-  bioCoreCredential: process.env.EXPO_PUBLIC_BIOCORE_CREDENTIAL ?? "",
+  // No BioCore server or credential here: those come only from the license
+  // file (or are typed into ABIS settings), never from the build.
 };
 
 /** Type-1 settings with every blank filled from the defaults. */

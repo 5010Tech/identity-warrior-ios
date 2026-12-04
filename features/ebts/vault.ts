@@ -17,6 +17,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { fromBase64, toBase64 } from "./nist";
 import type { BioCoreState } from "./bioCore";
 import type { NrtioState } from "./nrtio";
+import type { StoredResponse } from "./responses";
 
 /**
  * Encrypted storage for DoD transactions, the iOS counterpart of Android's
@@ -27,6 +28,7 @@ import type { NrtioState } from "./nrtio";
  * Per transaction, in a hidden folder of the app's documents:
  *   <tcn>.eft.enc   the EBTS file
  *   <tcn>.meta.enc  what the Submissions card shows (name, type, date, photo)
+ *   <tcn>.resp.enc  what the ABIS answered, once it has
  */
 
 const KEY_NAME = "iwVaultKey";
@@ -155,6 +157,27 @@ export const updateSubmission = async (submission: DodSubmission) => {
 export const readSubmissionFile = (tcn: string) =>
   readSealed(`${safeName(tcn)}.eft.enc`);
 
+/** The ABIS responses kept with a transaction, oldest first. */
+export const readResponses = async (tcn: string): Promise<StoredResponse[]> => {
+  const file = `${safeName(tcn)}.resp.enc`;
+  if (!(await getInfoAsync(FOLDER + file)).exists) return [];
+  return JSON.parse(bytesToText(await readSealed(file)));
+};
+
+/** Adds newly fetched ABIS responses to those kept with a transaction. */
+export const storeResponses = async (tcn: string, added: StoredResponse[]) => {
+  await ensureFolder();
+  const kept = await readResponses(tcn).catch(() => [] as StoredResponse[]);
+  const ids = new Set(added.map(({ id }) => id));
+  const all = [...kept.filter(({ id }) => !ids.has(id)), ...added].sort(
+    (a, b) => a.id - b.id,
+  );
+  await writeSealed(
+    `${safeName(tcn)}.resp.enc`,
+    textToBytes(JSON.stringify(all)),
+  );
+};
+
 /** Every stored transaction, newest first. */
 export const listSubmissions = async (): Promise<DodSubmission[]> => {
   await ensureFolder();
@@ -174,6 +197,7 @@ export const deleteSubmission = async (tcn: string) => {
   const name = safeName(tcn);
   await deleteAsync(`${FOLDER}${name}.eft.enc`, { idempotent: true });
   await deleteAsync(`${FOLDER}${name}.meta.enc`, { idempotent: true });
+  await deleteAsync(`${FOLDER}${name}.resp.enc`, { idempotent: true });
   logEvent("vault", `deleted ${tcnTail(tcn)}`);
 };
 
