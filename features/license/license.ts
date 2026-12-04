@@ -16,6 +16,14 @@ import { logEvent } from "@/util/fieldLog";
 
 /** The secret the files are encrypted with: from .env.local, never the source. */
 const LICENSE_SECRET = process.env.EXPO_PUBLIC_IW_LICENSE_SECRET ?? "";
+/**
+ * A license built into the app (a TestFlight build, say), as the license
+ * file in base64: from EXPO_PUBLIC_IW_DEFAULT_LICENSE in .env.local, so it is
+ * never in the source. Empty on a build made without one.
+ */
+const DEFAULT_LICENSE = (
+  process.env.EXPO_PUBLIC_IW_DEFAULT_LICENSE ?? ""
+).replace(/\s+/g, "");
 /** The fixed nonce the license files are written with. */
 const NONCE = "5010TechCiph";
 
@@ -279,4 +287,14 @@ export const importLicense = async (
   );
   listeners.forEach((listener) => listener());
   return { problem: "none", abisSettings };
+};
+
+/**
+ * Takes the license built into the app, if it has one: for a phone with no
+ * valid license of its own. Null when the build carries none.
+ */
+export const importDefaultLicense = async () => {
+  if (!DEFAULT_LICENSE) return null;
+  logEvent("license", "no valid license on this phone: trying the built-in one");
+  return importLicense(DEFAULT_LICENSE);
 };

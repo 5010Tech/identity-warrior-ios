@@ -54,7 +54,21 @@ const formSchema = z.object({
   bioCorePort: port,
   bioCoreCredential: z.string(),
   bioCoreAllowSelfSigned: z.boolean(),
-});
+})
+  // BioCore can only be chosen with a server and a device credential to
+  // use: the app has none of its own.
+  .superRefine((form, ctx) => {
+    if (form.system !== "BIOCORE") return;
+    (["bioCoreHost", "bioCoreCredential"] as const).forEach((field) => {
+      if (!form[field].trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field],
+          message: tHelper("reqField"),
+        });
+      }
+    });
+  });
 
 type AbisForm = z.infer<typeof formSchema>;
 

@@ -11,8 +11,11 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useAutofill } from "@/components/autofill/context/AutofillContext";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   checkStoredLicense,
+  importDefaultLicense,
   LicenseProblem,
   LicenseRecord,
   watchLicense,
@@ -20,6 +23,8 @@ import {
 import { LicensePanel, PROBLEM_TEXT } from "./LicensePanel";
 
 let current: LicenseRecord | undefined;
+// The built-in license is tried once per start of the app.
+let defaultTried = false;
 const recordListeners = new Set<() => void>();
 
 /** The license in force, for what it switches on or off (latent capture). */
@@ -53,15 +58,35 @@ export function LicenseGate({ children }: PropsWithChildren) {
     null,
   );
 
+  const { getValue, setValue } = useAutofill();
   const check = useCallback(() => {
     checkStoredLicense()
-      .then((result) => {
+      .then(async (stored) => {
+        let result = stored;
+        // No valid license on this phone: use the one built into the app,
+        // if this build has one, just as if it had been imported.
+        if (result.problem !== "none" && !defaultTried) {
+          defaultTried = true;
+          const taken = await importDefaultLicense().catch(() => null);
+          if (taken?.problem === "none") {
+            if (taken.abisSettings) {
+              // The saved settings are read in when the app starts; let that
+              // finish first, so these are added to them and not lost.
+              await AsyncStorage.getItem("autofill").catch(() => null);
+              setValue("abisSettings", {
+                ...(getValue("abisSettings") ?? {}),
+                ...taken.abisSettings,
+              } as never);
+            }
+            result = await checkStoredLicense();
+          }
+        }
         current = result.problem === "none" ? result.record : undefined;
         recordListeners.forEach((listener) => listener());
         setProblem(result.problem);
       })
       .catch(() => setProblem("missing"));
-  }, []);
+  }, [getValue, setValue]);
 
   useEffect(() => {
     check();
